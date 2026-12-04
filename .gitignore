@@ -8,3 +8,5 @@ build
 *.log
 tsconfig.tsbuildinfo
 .DS_Store
+.venv
+backend/__pycache__

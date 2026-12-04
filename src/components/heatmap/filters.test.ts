@@ -2,13 +2,18 @@ import { describe, expect, it } from "vitest";
 
 import {
   boardFiltersEqual,
+  buildDateRange,
   changeRangeFiltersEqual,
   countActiveViewFilters,
   filterToSliderBounds,
   formatChangeRangeBound,
   formatChangeRangeInput,
   formatChangeRangeSummary,
+  formatDateRangeLabel,
+  fromStockdbDay,
   isChangeRangeActive,
+  isDateRangeActive,
+  isValidDateInput,
   matchesChangeRange,
   normalizeChangeRangeFilter,
   normalizeRefreshIntervalSeconds,
@@ -16,7 +21,10 @@ import {
   parseHeatmapBordersQuery,
   parseStoredBoardFilter,
   parseStoredChangeRangeFilter,
+  parseStoredDateRangeFilter,
   sanitizeBoardFilter,
+  serializeDateRangeFilter,
+  toStockdbDay,
   snapChangeRangeValue,
   toggleBoardInFilter,
 } from "./filters";
@@ -138,5 +146,45 @@ describe("涨跌区间筛选", () => {
     expect(countActiveViewFilters([], "__rising__", emptyChangeRangeFilter)).toBe(1);
     expect(countActiveViewFilters([], allTrendsValue, { min: null, max: 3 })).toBe(1);
     expect(countActiveViewFilters(["银行"], "__rising__", { min: null, max: 3 })).toBe(3);
+  });
+});
+
+describe("自定义日期区间筛选", () => {
+  it("isValidDateInput 只接受 YYYY-MM-DD 的有效日期", () => {
+    expect(isValidDateInput("2026-10-23")).toBe(true);
+    expect(isValidDateInput("2026-13-01")).toBe(false);
+    expect(isValidDateInput("2026-1-1")).toBe(false);
+    expect(isValidDateInput("")).toBe(false);
+  });
+
+  it("buildDateRange 拒绝倒置与非法输入", () => {
+    expect(buildDateRange("2026-01-05", "2026-10-23")).toEqual({ start: "2026-01-05", end: "2026-10-23" });
+    expect(buildDateRange("2026-10-23", "2026-01-05")).toBeNull();
+    expect(buildDateRange("2026-01-05", "")).toBeNull();
+    expect(buildDateRange("abc", "2026-10-23")).toBeNull();
+  });
+
+  it("StockDB 日期与输入框日期互转", () => {
+    expect(toStockdbDay("2026-10-23")).toBe("20261023");
+    expect(fromStockdbDay("20261023")).toBe("2026-10-23");
+    expect(fromStockdbDay("bad")).toBe("bad");
+  });
+
+  it("isDateRangeActive / formatDateRangeLabel 只在起止齐全时生效", () => {
+    expect(isDateRangeActive({ start: null, end: null })).toBe(false);
+    expect(isDateRangeActive({ start: "2026-01-05", end: null })).toBe(false);
+    expect(isDateRangeActive({ start: "2026-01-05", end: "2026-02-05" })).toBe(true);
+    expect(formatDateRangeLabel({ start: "2026-01-05", end: "2026-02-05" })).toBe("2026-01-05 ~ 2026-02-05");
+  });
+
+  it("区间持久化可往返，脏数据回退为空区间", () => {
+    const range = { start: "2026-01-05", end: "2026-10-23" };
+    expect(parseStoredDateRangeFilter(serializeDateRangeFilter(range))).toEqual(range);
+    expect(parseStoredDateRangeFilter(null)).toEqual({ start: null, end: null });
+    expect(parseStoredDateRangeFilter("not-json")).toEqual({ start: null, end: null });
+    expect(parseStoredDateRangeFilter(JSON.stringify({ start: "2026-10-23", end: "2026-01-05" }))).toEqual({
+      start: null,
+      end: null,
+    });
   });
 });

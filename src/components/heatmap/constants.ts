@@ -1,6 +1,6 @@
 import { heatmapPeriodKeys, marketKeys, type HeatmapPeriodKey, type MarketKey } from "@/lib/market-heatmap";
 
-import type { ChangeRangeFilter, DisplayMode, QuoteMap, ThemeColorKey } from "./types";
+import type { ChangeRangeFilter, DateRangeFilter, DisplayMode, QuoteMap, ThemeColorKey } from "./types";
 
 export const marketOptions: MarketKey[] = [...marketKeys];
 export const periodOptions: HeatmapPeriodKey[] = [...heatmapPeriodKeys];
@@ -14,6 +14,8 @@ export const periodStorageKey = "heatmap-period";
 export const boardFilterStorageKey = "heatmap-board-filter";
 export const trendFilterStorageKey = "heatmap-trend-filter";
 export const changeRangeFilterStorageKey = "heatmap-change-range-filter";
+export const dateRangeFilterStorageKey = "heatmap-date-range-filter";
+export const emptyDateRangeFilter: DateRangeFilter = { start: null, end: null };
 export const filterOpenModeStorageKey = "heatmap-filter-open-mode";
 export const thumbnailModeStorageKey = "heatmap-thumbnail-mode";
 export const headerTrendStatsStorageKey = "heatmap-header-trend-stats";

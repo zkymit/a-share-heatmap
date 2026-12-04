@@ -1,0 +1,132 @@
+{
+  // a-share-heatmap 启动 / 调试配置（Next.js 16 App Router）
+  // 依赖用 pnpm 安装（README：pnpm install），但脚本统一走 npm 跑：
+  //   本机 PATH 里通常没有 pnpm，npm run <script> 与 pnpm <script> 等价。
+  // 端口约定：dev 默认 3000，浏览器一律用 http://localhost:3000
+  //   （用 127.0.0.1 访问会被 Next dev 的跨源校验拦住，页面会卡在加载中）。
+  "version": "0.2.0",
+  "configurations": [
+    {
+      // 最常用：等价于在终端里 npm run dev，日志显示在集成终端。
+      // npm run dev 会先探测并自动拉起区间后端（scripts/dev.mjs），日期区间开箱可用。
+      "name": "启动开发服务器（npm run dev）",
+      "type": "node",
+      "request": "launch",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
+    },
+    {
+      // 断点调试服务端：src/app/api/**/route.ts、RSC、src/lib 都在这个进程里执行。
+      // 直接用 node 执行 next 的 bin，不经过 npm，断点命中最稳。
+      // 注意：这条不经过 scripts/dev.mjs，日期区间功能需要先起「区间后端（StockDB / 7901）」，
+      // 或直接使用复合配置「区间调试（服务端 + 区间后端 + Chrome）」。
+      "name": "调试服务端（route / lib 断点）",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/node_modules/next/dist/bin/next",
+      "args": ["dev"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "autoAttachChildProcesses": true,
+      "skipFiles": ["<node_internals>/**", "${workspaceFolder}/node_modules/**"]
+    },
+    {
+      // 已经在终端里带 --inspect 起过 dev 时，用它挂上去：
+      //   $env:NODE_OPTIONS = "--inspect"; npm run dev
+      "name": "附加到已运行的 dev（--inspect 9229）",
+      "type": "node",
+      "request": "attach",
+      "port": 9229,
+      "restart": true,
+      "skipFiles": ["<node_internals>/**", "${workspaceFolder}/node_modules/**"]
+    },
+    {
+      // 只调试浏览器端：React 组件断点、Console、Network。
+      // 独立 userDataDir，避免动到你日常使用的 Chrome 配置。
+      "name": "Chrome：打开 http://localhost:3000",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://localhost:3000",
+      "webRoot": "${workspaceFolder}",
+      "sourceMaps": true,
+      "userDataDir": "${workspaceFolder}/.tmp/chrome-profile",
+      "skipFiles": ["<node_internals>/**"]
+    },
+    {
+      // 单文件跑测试，断点在测试里 / 被测代码里都能停。
+      "name": "Vitest：当前测试文件",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/node_modules/vitest/vitest.mjs",
+      "args": ["run", "${file}"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**", "${workspaceFolder}/node_modules/**"]
+    },
+    {
+      "name": "Vitest：全部测试",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/node_modules/vitest/vitest.mjs",
+      "args": ["run"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**", "${workspaceFolder}/node_modules/**"]
+    },
+    {
+      // 日期区间筛选的取数后端：本地 StockDB 日线（127.0.0.1:7901）。
+      // 前提：stockdb.exe 已在 127.0.0.1:7899 运行。
+      // 解释器固定用项目内 venv，避免系统 Python 缺少 stockdb.pyd 依赖。
+      // debugpy 的 launch 不认 noDebug 字段，所以这条就是普通启动；断点同样可用。
+      "name": "区间后端（StockDB / 7901）",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/backend/range_server.py",
+      "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true,
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      }
+    },
+    {
+      // 调试 scripts/*.mjs（refresh-market-data.mjs、sync-supporters.mjs 等）：
+      // 先打开目标文件，再启动这个配置；要传参就加在 args 里。
+      "name": "Node：当前文件",
+      "type": "node",
+      "request": "launch",
+      "program": "${file}",
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
+    }
+  ],
+  "compounds": [
+    {
+      // 区间模式要用到本地 StockDB 后端，三个进程一起起最省事。
+      "name": "区间调试（服务端 + 区间后端 + Chrome）",
+      "configurations": [
+        "调试服务端（route / lib 断点）",
+        "区间后端（StockDB / 7901）",
+        "Chrome：打开 http://localhost:3000"
+      ],
+      "stopAll": true,
+      "presentation": { "group": "1_全栈", "order": 0 }
+    },
+    {
+      // 服务端断点 + Chrome 一起起；Chrome 会等服务端就绪后再打开页面。
+      "name": "全栈调试（服务端 + Chrome）",
+      "configurations": [
+        "调试服务端（route / lib 断点）",
+        "Chrome：打开 http://localhost:3000"
+      ],
+      "stopAll": true,
+      "presentation": { "group": "1_全栈", "order": 1 }
+    }
+  ]
+}

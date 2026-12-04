@@ -5,16 +5,18 @@
   "packageManager": "pnpm@11.27.1",
   "description": "A 股市场热力图：用一张可交互的市场云图观察 A 股全市场涨跌、板块轮动和权重分布。",
   "scripts": {
-    "dev": "next dev",
+    "dev": "node scripts/dev.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:range": ".venv/Scripts/python.exe -m unittest backend.test_range_server",
     "sync:supporters": "node scripts/sync-supporters.mjs",
     "refresh:data": "node scripts/refresh-market-data.mjs",
-    "check:data": "node scripts/refresh-market-data.mjs --check"
+    "check:data": "node scripts/refresh-market-data.mjs --check",
+    "range:server": ".venv/Scripts/python.exe backend/range_server.py"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.31",

@@ -11,7 +11,19 @@ const eslintConfig = defineConfig([
       "react-hooks/set-state-in-effect": "off",
     },
   },
-  globalIgnores([".next/**", "out/**", "build/**", "next-env.d.ts"]),
+  globalIgnores([
+    ".next/**",
+    "out/**",
+    "build/**",
+    "next-env.d.ts",
+    // Local tooling / caches that must never be parsed as project sources:
+    // .corepack holds a pnpm install, .venv a Python env, backend/ is Python.
+    ".corepack/**",
+    ".preview/**",
+    ".tmp/**",
+    ".venv/**",
+    "backend/**",
+  ]),
 ]);
 
 export default eslintConfig;

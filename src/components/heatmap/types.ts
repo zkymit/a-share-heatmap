@@ -141,6 +141,12 @@ export type ChangeRangeFilter = {
   max: number | null;
 };
 
+/** Custom calendar range (StockDB), e.g. 2026-01-05 → 2026-10-23. */
+export type DateRangeFilter = {
+  start: string | null;
+  end: string | null;
+};
+
 export type ShareLogoRaster =
   | { kind: "bitmap"; bitmap: ImageBitmap }
   | { kind: "image"; image: HTMLImageElement };

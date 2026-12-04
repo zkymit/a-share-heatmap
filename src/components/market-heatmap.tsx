@@ -10,7 +10,9 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
+  CalendarRange,
   Camera,
+  FileText,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -36,6 +38,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import dynamic from "next/dynamic";
+import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -65,6 +68,7 @@ import {
   isHeatmapPeriodKey,
   isHeatmapUniverse,
   periodDataUnavailableCode,
+  rangeBackendUnavailableCode,
   watchlistMaxCount,
   watchlistUniverseKey,
   getBundledSnapshotTreemap,
@@ -73,6 +77,7 @@ import {
   type MarketDataSource,
   type MarketKey,
   type MarketOverviewResponse,
+  type RangeHeatmapResponse,
   type TreemapResponse,
 } from "@/lib/market-heatmap";
 import {
@@ -89,6 +94,7 @@ import { MobileStockSheet } from "@/components/heatmap/mobile-stock-sheet";
 import { HeatmapLoadingOverlay } from "@/components/heatmap/loading-overlay";
 import { RewardTipTrigger } from "@/components/heatmap/reward-tip";
 import { FilterPanel, FilterPopover } from "@/components/heatmap/filter-panel";
+import { DateRangePopover } from "@/components/heatmap/date-range-picker";
 import { getCanvasViewportBounds, intersectsBounds } from "@/components/heatmap/canvas-viewport";
 import {
   getBoardHeaderColor,
@@ -102,9 +108,11 @@ import {
   allTrendsValue,
   boardFilterStorageKey,
   changeRangeFilterStorageKey,
+  dateRangeFilterStorageKey,
   defaultRefreshIntervalSeconds,
   desktopMaxZoom,
   emptyChangeRangeFilter,
+  emptyDateRangeFilter,
   emptyQuoteMap,
   fallingOnlyValue,
   filterHoverCloseDelayMs,
@@ -152,10 +160,15 @@ import {
 } from "@/components/heatmap/format";
 import {
   boardFiltersEqual,
+  buildDateRange,
   countActiveViewFilters,
   formatChangeRangeInput,
   formatChangeRangeSummary,
+  formatDateRangeLabel,
+  formatDaysAgoInput,
+  formatTodayInput,
   isChangeRangeActive,
+  isDateRangeActive,
   matchesChangeRange,
   normalizeChangeRangeFilter,
   normalizeRefreshIntervalSeconds,
@@ -163,7 +176,10 @@ import {
   parseHeatmapBordersQuery,
   parseStoredBoardFilter,
   parseStoredChangeRangeFilter,
+  parseStoredDateRangeFilter,
   sanitizeBoardFilter,
+  serializeDateRangeFilter,
+  toStockdbDay,
   toggleBoardInFilter,
 } from "@/components/heatmap/filters";
 import {
@@ -195,6 +211,7 @@ import { clamp } from "@/lib/utils";
 import {
   type BoardRect,
   type ChangeRangeFilter,
+  type DateRangeFilter,
   type DisplayMode,
   type FilterOpenMode,
   type HeatmapSizeMode,
@@ -261,6 +278,13 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
   const [changeRangeFilter, setChangeRangeFilter] = useState<ChangeRangeFilter>(emptyChangeRangeFilter);
   const [changeRangeMinInput, setChangeRangeMinInput] = useState("");
   const [changeRangeMaxInput, setChangeRangeMaxInput] = useState("");
+  const [dateRangeFilter, setDateRangeFilter] = useState<DateRangeFilter>(emptyDateRangeFilter);
+  const [dateRangeStartInput, setDateRangeStartInput] = useState("");
+  const [dateRangeEndInput, setDateRangeEndInput] = useState("");
+  const [dateRangeLoading, setDateRangeLoading] = useState(false);
+  const [dateRangeInfo, setDateRangeInfo] = useState<TreemapResponse["range"]>(undefined);
+  const [dateRangeOpen, setDateRangeOpen] = useState(false);
+  const [dateRangeRequestId, setDateRangeRequestId] = useState(0);
   const [sizeMode, setSizeMode] = useState<HeatmapSizeMode>("marketCap");
   const [thumbnailMode, setThumbnailMode] = useState(false);
   const [headerTrendStats, setHeaderTrendStats] = useState(true);
@@ -346,6 +370,8 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
   const lastBoardRectsRef = useRef<BoardRect[]>([]);
   const lastSubBoardRectsRef = useRef<SubBoardRect[]>([]);
   const quoteStreamRef = useRef<{ key: string; controller: AbortController } | null>(null);
+  const dateRangeAbortRef = useRef<AbortController | null>(null);
+  const dateRangeLoadedKeyRef = useRef("");
   const marketSummaryControllerRef = useRef<AbortController | null>(null);
   const pendingQuoteCommitRef = useRef<PendingQuoteCommit | null>(null);
   const quoteCommitTimerRef = useRef<number | null>(null);
@@ -353,6 +379,12 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
   const lastQuoteCommitAtRef = useRef(0);
   const sidebarFilterTriggerRef = useRef<HTMLButtonElement>(null);
   const filterTriggerRefs = useMemo(() => [sidebarFilterTriggerRef], []);
+  const sidebarDateRangeTriggerRef = useRef<HTMLButtonElement>(null);
+  const mobileDateRangeTriggerRef = useRef<HTMLButtonElement>(null);
+  const dateRangeTriggerRefs = useMemo(
+    () => [sidebarDateRangeTriggerRef, mobileDateRangeTriggerRef],
+    []
+  );
   const filterHoverOpenTimerRef = useRef<number | null>(null);
   const filterHoverCloseTimerRef = useRef<number | null>(null);
   const dragStateRef = useRef({
@@ -494,6 +526,16 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
       ) {
         setTrendFilter(storedTrendFilter);
       }
+      const storedDateRangeFilter = window.sessionStorage.getItem(dateRangeFilterStorageKey);
+      if (storedDateRangeFilter) {
+        const parsedDateRange = parseStoredDateRangeFilter(storedDateRangeFilter);
+        setDateRangeStartInput(parsedDateRange.start ?? formatDaysAgoInput(30));
+        setDateRangeEndInput(parsedDateRange.end ?? formatTodayInput());
+      } else {
+        setDateRangeStartInput(formatDaysAgoInput(30));
+        setDateRangeEndInput(formatTodayInput());
+      }
+
       if (storedChangeRangeFilter) {
         const parsedChangeRange = parseStoredChangeRangeFilter(storedChangeRangeFilter);
         setChangeRangeFilter(parsedChangeRange);
@@ -671,6 +713,22 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
     }
   }, [period, preferencesReady]);
 
+  useEffect(() => {
+    if (!preferencesReady) {
+      return;
+    }
+    try {
+      window.sessionStorage.setItem(
+        dateRangeFilterStorageKey,
+        serializeDateRangeFilter({
+          start: dateRangeStartInput || null,
+          end: dateRangeEndInput || null,
+        })
+      );
+    } catch {
+      /* Preferences are optional. */
+    }
+  }, [dateRangeEndInput, dateRangeStartInput, preferencesReady]);
   useEffect(() => {
     if (!preferencesReady) {
       return;
@@ -1110,6 +1168,150 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
     };
   }, []);
 
+  const isDateRangeMode = isDateRangeActive(dateRangeFilter);
+  const dateRangeLabel = formatDateRangeLabel(dateRangeFilter);
+  const dateRangeCompactLabel = isDateRangeMode
+    ? `${dateRangeFilter.start?.slice(5) ?? ""} ~ ${dateRangeFilter.end?.slice(5) ?? ""}`
+    : "";
+
+  const clearDateRange = useCallback(() => {
+    dateRangeAbortRef.current?.abort();
+    dateRangeAbortRef.current = null;
+    dateRangeLoadedKeyRef.current = "";
+    setDateRangeFilter(emptyDateRangeFilter);
+    setDateRangeInfo(undefined);
+    setDateRangeLoading(false);
+    // Re-enter day mode: force the treemap/quotes/overview effects to run again.
+    setRefreshRequestId((current) => current + 1);
+  }, []);
+
+  const applyDateRangeSelection = useCallback(
+    (startInput: string, endInput: string) => {
+      const next = buildDateRange(startInput, endInput);
+      if (!next) {
+        toast.error(messages.dateRangeInvalid);
+        return;
+      }
+      setDateRangeStartInput(next.start ?? "");
+      setDateRangeEndInput(next.end ?? "");
+      setDateRangeFilter((current) =>
+        current.start === next.start && current.end === next.end ? current : next
+      );
+      setDateRangeRequestId((current) => current + 1);
+      setDateRangeOpen(false);
+    },
+    [messages.dateRangeInvalid]
+  );
+
+  const rangeQueryKey = isDateRangeMode
+    ? `${market}:${dateRangeFilter.start}:${dateRangeFilter.end}:${isWatchlist ? watchlistCodes.join(",") : ""}:${dateRangeRequestId}`
+    : "";
+
+  useEffect(() => {
+    if (!preferencesReady || !isDateRangeMode || !dateRangeFilter.start || !dateRangeFilter.end) {
+      return;
+    }
+
+    if (market === watchlistUniverseKey && watchlistCodes.length === 0) {
+      setTreemapData(createEmptyWatchlistTreemap(period));
+      setQuotes({});
+      setSettledQuotes({});
+      setDateRangeInfo(undefined);
+      setDateRangeLoading(false);
+      setUpdatedAt("");
+      return;
+    }
+
+    let cancelled = false;
+    dateRangeAbortRef.current?.abort();
+    const controller = new AbortController();
+    dateRangeAbortRef.current = controller;
+    dateRangeLoadedKeyRef.current = rangeQueryKey;
+    setDateRangeLoading(true);
+    setError(null);
+
+    const params = new URLSearchParams({
+      start: toStockdbDay(dateRangeFilter.start),
+      end: toStockdbDay(dateRangeFilter.end),
+    });
+    if (market === watchlistUniverseKey) {
+      params.set("codes", watchlistCodes.join(","));
+    } else {
+      params.set("market", market);
+    }
+
+    void (async () => {
+      try {
+        const response = await fetch(`/api/heatmap/range?${params.toString()}`, {
+          signal: controller.signal,
+          cache: "no-store",
+        });
+
+        if (!response.ok) {
+          const payload = (await response.json().catch(() => null)) as
+            | { code?: string; message?: string; detail?: string }
+            | null;
+          if (response.status === 503 && payload?.code === rangeBackendUnavailableCode) {
+            const detail = (payload as { detail?: string }).detail;
+            throw new Error(
+              detail
+                ? `${messages.dateRangeBackendUnavailable}（${detail}）`
+                : messages.dateRangeBackendUnavailable
+            );
+          }
+          throw new Error(payload?.message || messages.dateRangeLoadFailed);
+        }
+
+        const payload = (await response.json()) as RangeHeatmapResponse;
+        if (cancelled || controller.signal.aborted) {
+          return;
+        }
+
+        const treemap: TreemapResponse = { ...payload.treemap, period };
+        setTreemapData(treemap);
+        setQuotes(payload.quotes);
+        setSettledQuotes(payload.quotes);
+        setDateRangeInfo(payload.range);
+        setUpdatedAt(payload.range.endDate);
+        setDataSource(payload.treemap.source);
+        setMarketSummaries((current) => {
+          const next = { ...current };
+          for (const item of payload.markets) {
+            next[item.market] = {
+              changePct: item.changePct,
+              stockCount: item.stockCount,
+              updatedAt: item.updatedAt,
+            };
+          }
+          return next;
+        });
+        setQuoteLoadProgress(null);
+      } catch (rangeError) {
+        if (cancelled || controller.signal.aborted) {
+          return;
+        }
+        toast.error(
+          rangeError instanceof Error ? rangeError.message : messages.dateRangeLoadFailed
+        );
+        // Do not leave the view half in range mode: drop back to the day/period view
+        // while keeping the picked dates so the user can retry in one click.
+        setDateRangeFilter(emptyDateRangeFilter);
+        setDateRangeInfo(undefined);
+        setRefreshRequestId((current) => current + 1);
+      } finally {
+        if (!cancelled && !controller.signal.aborted) {
+          setDateRangeLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+    // rangeQueryKey encodes market/range/watchlist changes; period is stable in range mode.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preferencesReady, rangeQueryKey]);
   const quoteQueryKey = `${market}:${period}:${isWatchlist ? watchlistCodes.join(",") : ""}`;
 
   // Overview includes every market, so switching markets or watchlist entries
@@ -1118,6 +1320,16 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
     setMarketSummaries({});
     return () => marketSummaryControllerRef.current?.abort();
   }, [period]);
+
+  useEffect(() => {
+    if (isDateRangeMode) {
+      quoteStreamRef.current?.controller.abort();
+      quoteStreamRef.current = null;
+      clearScheduledQuoteCommit();
+      pendingQuoteCommitRef.current = null;
+      setQuoteLoadProgress(null);
+    }
+  }, [clearScheduledQuoteCommit, isDateRangeMode]);
 
   useEffect(() => {
     quoteStreamRef.current?.controller.abort();
@@ -1143,6 +1355,10 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
     }
 
     let cancelled = false;
+
+    if (isDateRangeMode) {
+      return;
+    }
 
     async function loadTreemap() {
       setError(null);
@@ -1185,11 +1401,14 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
     return () => {
       cancelled = true;
     };
-  }, [fetchTreemap, market, messages.errorLoad, period, preferencesReady, refreshRequestId, watchlistCodes]);
+  }, [fetchTreemap, isDateRangeMode, market, messages.errorLoad, period, preferencesReady, refreshRequestId, watchlistCodes]);
 
   usePollWhileVisible(
     useCallback(async () => {
       if (!preferencesReady) {
+        return;
+      }
+      if (isDateRangeMode) {
         return;
       }
       try {
@@ -1197,7 +1416,7 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
       } catch (error) {
         setError(error instanceof Error ? error.message : messages.errorLoad);
       }
-    }, [fetchProgressiveQuotes, market, messages.errorLoad, period, preferencesReady, refreshRequestId, watchlistCodes]),
+    }, [fetchProgressiveQuotes, isDateRangeMode, market, messages.errorLoad, period, preferencesReady, refreshRequestId, watchlistCodes]),
     refreshIntervalSeconds * 1000
   );
 
@@ -1206,12 +1425,15 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
       if (!preferencesReady) {
         return;
       }
+      if (isDateRangeMode) {
+        return;
+      }
       try {
         await fetchMarketSummaries(period);
       } catch {
         // Keep existing summaries if the refresh fails.
       }
-    }, [fetchMarketSummaries, period, preferencesReady]),
+    }, [fetchMarketSummaries, isDateRangeMode, period, preferencesReady]),
     refreshIntervalSeconds * 1000
   );
 
@@ -1275,6 +1497,7 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
 
   const openFilters = useCallback(() => {
     setSettingsOpen(false);
+    setDateRangeOpen(false);
     if (isMobile) {
       setSidebarOpen(false);
     }
@@ -1287,6 +1510,7 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
       const next = !open;
       if (next) {
         setSettingsOpen(false);
+        setDateRangeOpen(false);
         if (isMobile) {
           setSidebarOpen(false);
         }
@@ -1300,14 +1524,35 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
     setFiltersOpen(false);
   }, [clearFilterHoverTimers]);
 
+  const toggleDateRange = useCallback(() => {
+    clearFilterHoverTimers();
+    setDateRangeOpen((open) => {
+      const next = !open;
+      if (next) {
+        setFiltersOpen(false);
+        setSettingsOpen(false);
+        if (isMobile) {
+          setSidebarOpen(false);
+        }
+      }
+      return next;
+    });
+  }, [clearFilterHoverTimers, isMobile]);
+
+  const closeDateRange = useCallback(() => {
+    setDateRangeOpen(false);
+  }, []);
+
   const openWatchlistSettings = useCallback(() => {
     setFiltersOpen(false);
+    setDateRangeOpen(false);
     setSettingsTab("watchlist");
     setSettingsOpen(true);
   }, []);
 
   const openRewardSettings = useCallback(() => {
     setFiltersOpen(false);
+    setDateRangeOpen(false);
     setSettingsTab("project");
     setSettingsOpen(true);
     setSidebarOpen(false);
@@ -1450,7 +1695,10 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
     setBoardFilter([]);
     setTrendFilter(allTrendsValue);
     applyChangeRange(emptyChangeRangeFilter);
-  }, [applyChangeRange]);
+    if (isDateRangeMode) {
+      clearDateRange();
+    }
+  }, [applyChangeRange, clearDateRange, isDateRangeMode]);
 
   const boardFilterOptions = useMemo(() => treemapData?.nodes ?? [], [treemapData]);
   const isAllBoardsSelected = boardFilter.length === 0;
@@ -3062,7 +3310,9 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
       const shareTitle =
         baseWidth < 520
           ? `${messages.title} ${getCompactPeriodLabel(period, "zh")} ${formatShareTimestamp(updatedAt)}`
-          : `${messages.title}｜${getPeriodLabel(messages, period)} ${formatShareTimestamp(updatedAt)}`;
+          : isDateRangeMode && dateRangeInfo
+            ? `${messages.title}｜${dateRangeInfo.start} ~ ${dateRangeInfo.end}`
+            : `${messages.title}｜${getPeriodLabel(messages, period)} ${formatShareTimestamp(updatedAt)}`;
       const shareUrlLight = isLightMode ? "rgba(15, 23, 42, 0.96)" : "rgba(247, 250, 252, 0.98)";
       const shareUrlParts: { text: string; fillStyle: string }[] = [
         { text: "dapan", fillStyle: shareUrlLight },
@@ -3096,7 +3346,8 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
       const blob = await canvasToBlob(exportCanvas);
       const url = URL.createObjectURL(blob);
       const stamp = updatedAt ? updatedAt.replace(/[:T]/g, "-").slice(0, 19) : Date.now().toString();
-      const filename = `ashare-heatmap-${market}-${period}-${stamp}.png`;
+      const rangeTag = isDateRangeMode && dateRangeInfo ? `range-${dateRangeInfo.start}-${dateRangeInfo.end}` : period;
+      const filename = `ashare-heatmap-${market}-${rangeTag}-${stamp}.png`;
 
       setSharePreview((current) => {
         if (current) {
@@ -3113,7 +3364,7 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
     } finally {
       setSharePending(false);
     }
-  }, [canvasSize.width, isLightMode, market, messages, period, updatedAt]);
+  }, [canvasSize.width, dateRangeInfo, isDateRangeMode, isLightMode, market, messages, period, updatedAt]);
 
   useHeatmapWebMcp({
     enabled: preferencesReady,
@@ -3421,7 +3672,9 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
   const lastUpdatedText =
     // A freshly-loaded archival snapshot has a fixed old timestamp; label it clearly so
     // the clock never misreads as stale data once live quotes have streamed in.
-    periodDataUnavailable || (period !== "day" && treemapData?.period !== period)
+    isDateRangeMode && dateRangeInfo
+      ? dateRangeInfo.endDate
+      : periodDataUnavailable || (period !== "day" && treemapData?.period !== period)
       ? "--:--:--"
       : dataSource === "fallback"
         ? messages.sampleDataLabel
@@ -3679,6 +3932,47 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
                 </span>
               </button>
 
+              <button
+                type="button"
+                ref={sidebarDateRangeTriggerRef}
+                onClick={toggleDateRange}
+                data-heatmap-date-range-trigger
+                aria-pressed={dateRangeOpen || isDateRangeMode}
+                title={
+                  isDateRangeMode ? `${messages.dateRangeFilterLabel}：${dateRangeLabel}` : messages.dateRangeFilterLabel
+                }
+                className={cn(
+                  "mt-1.5 flex w-full min-w-0 flex-col items-stretch gap-0.5 border px-1.5 py-1.5 text-left transition-colors",
+                  isEnglish && "mt-1 px-1.5 py-1",
+                  dateRangeOpen || isDateRangeMode
+                    ? "border-brand/55 bg-brand/12 text-foreground"
+                    : "border-border bg-muted/18 text-foreground hover:bg-muted"
+                )}
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <CalendarRange className="size-3.5 shrink-0" />
+                  <span
+                    className={cn(
+                      "min-w-0 flex-1 truncate font-semibold",
+                      isEnglish ? "text-[10.5px]" : "text-[12px]"
+                    )}
+                  >
+                    {messages.dateRangeFilterLabel}
+                  </span>
+                  {dateRangeLoading ? (
+                    <Loader2 className="size-3 shrink-0 animate-spin text-brand" aria-hidden />
+                  ) : null}
+                </span>
+                <span
+                  className={cn(
+                    "truncate tabular-nums text-muted-foreground",
+                    isEnglish ? "text-[9px]" : "text-[10px]"
+                  )}
+                >
+                  {isDateRangeMode ? dateRangeCompactLabel : messages.dateRangeIdleHint}
+                </span>
+              </button>
+
               {marketOverview && (
                 <div className={cn("mt-1.5 border border-border bg-muted/28 p-1.5", isEnglish && "mt-1 p-[5px]")}>
                   <div className={cn("grid grid-cols-3 gap-2", isEnglish && "gap-1.5")}>
@@ -3835,6 +4129,17 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
                 <Camera className={cn(isEnglish ? "mr-1.5 size-3.5" : "mr-2 size-4")} />
                 {sharePending ? messages.generatingShareImage : messages.shareImage}
               </Button>
+              <Link
+                href="/report"
+                className={cn(
+                  "inline-flex h-8 items-center justify-start gap-2 border border-border bg-background/80 px-2 text-[12px] font-medium text-foreground transition-colors hover:bg-muted",
+                  isEnglish && "h-7 min-w-0 gap-1.5 px-2 text-[10.5px]"
+                )}
+                title="用 Markdown 指令生成板块热力图报告"
+              >
+                <FileText className={cn(isEnglish ? "size-3.5" : "size-4")} />
+                Markdown 报告
+              </Link>
               <Button
                 variant="outline"
                 size={isEnglish ? "xs" : "sm"}
@@ -3889,6 +4194,7 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
                 )}
                 onClick={() => {
                   setFiltersOpen(false);
+                  setDateRangeOpen(false);
                   setSettingsOpen(true);
                 }}
                 title={withShortcutTitle(messages.settingsTitle, shortcutBindings.settings)}
@@ -4357,6 +4663,33 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
                   </button>
                   <button
                     type="button"
+                    ref={mobileDateRangeTriggerRef}
+                    onClick={toggleDateRange}
+                    data-heatmap-date-range-trigger
+                    aria-label={messages.dateRangeFilterLabel}
+                    aria-pressed={dateRangeOpen || isDateRangeMode}
+                    title={
+                      isDateRangeMode
+                        ? `${messages.dateRangeFilterLabel}：${dateRangeLabel}`
+                        : messages.dateRangeFilterLabel
+                    }
+                    className={cn(
+                      "inline-flex size-7 items-center justify-center bg-transparent transition-colors hover:text-brand focus-visible:text-brand",
+                      dateRangeOpen || isDateRangeMode
+                        ? "text-brand hover:bg-brand/12 focus-visible:bg-brand/12"
+                        : isLightMode
+                          ? "text-muted-foreground hover:bg-muted focus-visible:bg-muted"
+                          : "text-slate-400 hover:bg-white/5 focus-visible:bg-white/5"
+                    )}
+                  >
+                    {dateRangeLoading ? (
+                      <Loader2 className="size-3.5 animate-spin" aria-hidden />
+                    ) : (
+                      <CalendarRange className="size-3.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
                     onClick={resetView}
                     aria-label={messages.resetView}
                     title={messages.resetView}
@@ -4436,6 +4769,7 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
                     aria-label={messages.operationTipsTitle}
                     onClick={() => {
                       setFiltersOpen(false);
+                      setDateRangeOpen(false);
                       setSettingsTab("help");
                       setSettingsOpen(true);
                     }}
@@ -4571,6 +4905,7 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
           changeRangeFilter={changeRangeFilter}
           changeRangeMinInput={changeRangeMinInput}
           changeRangeMaxInput={changeRangeMaxInput}
+          dateRange={dateRangeFilter}
           sizeMode={sizeMode}
           thumbnailMode={thumbnailMode}
           period={period}
@@ -4587,10 +4922,34 @@ export function MarketHeatmap({ locale: initialLocale }: { locale: Locale }) {
           onClearChangeRange={() => applyChangeRange(emptyChangeRangeFilter)}
           onSizeModeChange={setSizeMode}
           onThumbnailModeChange={setThumbnailMode}
-          onPeriodChange={setPeriod}
+          onPeriodChange={(next) => {
+            if (isDateRangeMode) {
+              clearDateRange();
+            }
+            setPeriod(next);
+          }}
           onResetFilters={resetViewFilters}
         />
       </FilterPopover>
+
+      <DateRangePopover
+        open={dateRangeOpen}
+        isMobile={isMobile}
+        messages={messages}
+        locale={locale}
+        activeRange={dateRangeFilter}
+        initialStart={dateRangeStartInput}
+        initialEnd={dateRangeEndInput}
+        loading={dateRangeLoading}
+        triggerRefs={dateRangeTriggerRefs}
+        layoutKey={`${sidebarOpen}:${desktopSidebarCollapsed}:${isFullscreen}:${isMobile}`}
+        onClose={closeDateRange}
+        onApply={applyDateRangeSelection}
+        onClear={() => {
+          clearDateRange();
+          setDateRangeOpen(false);
+        }}
+      />
 
       {settingsOpen && (
         <SettingsDrawer

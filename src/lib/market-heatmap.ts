@@ -5,6 +5,8 @@ import {
   getZza50ConstituentStatus,
   type Zza50ConstituentStatus,
 } from "@/lib/market-constituents";
+import type { ZdfbReport } from "@/lib/zdfb-report";
+import type { ZttjReport, ZttjStock } from "@/lib/zttj-report";
 
 export const marketKeys = ["all", "sse", "szse", "hs300", "zza50", "zza500", "main", "cyb", "kcb"] as const;
 
@@ -128,9 +130,19 @@ export type HeatmapBoardNode = {
   children: HeatmapStockNode[];
 };
 
+export type RangeInfo = {
+  start: string;
+  end: string;
+  anchorDate: string;
+  endDate: string;
+  missingAnchor: number;
+};
+
 export type TreemapResponse = {
   market: MarketKey;
   period: HeatmapPeriodKey;
+  /** Present only for custom date-range views; period keeps the bar/label semantics. */
+  range?: RangeInfo;
   updatedAt: string;
   stockCount: number;
   boardCount: number;
@@ -2629,5 +2641,380 @@ export async function getOverviewData(
     updatedAt: quoteResult.value.updatedAt,
     markets,
     source: quoteResult.value.source === "direct" ? "direct" : "stale",
+  };
+}
+
+export const rangeBackendUnavailableCode = "RANGE_BACKEND_UNAVAILABLE";
+
+export class RangeBackendUnavailableError extends Error {
+  constructor() {
+    super(rangeBackendUnavailableCode);
+  }
+}
+
+export type RangeSnapshotStock = {
+  code: string;
+  name: string;
+  close: number;
+  changePct: number;
+  amount: number;
+  floatMv: number;
+};
+
+export type RangeSnapshot = {
+  start: number;
+  end: number;
+  anchorDate: number;
+  endDate: number;
+  count: number;
+  missingAnchor: number;
+  updatedAt: string;
+  stocks: RangeSnapshotStock[];
+};
+
+export type RangeHeatmapResponse = {
+  market: HeatmapUniverse;
+  range: RangeInfo;
+  treemap: TreemapResponse;
+  quotes: Record<string, QuoteValue>;
+  markets: MarketOverviewItem[];
+};
+
+const stockdbRangeBackendUrl = process.env.STOCKDB_RANGE_URL ?? "http://127.0.0.1:7901";
+
+function formatStockdbDate(value: number) {
+  const text = String(value);
+  return text.length === 8 ? `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}` : text;
+}
+
+function toBareCode(code: string) {
+  return code.split(".")[0];
+}
+
+export type RangeQuery = {
+  /** Explicit YYYYMMDD bounds. */
+  start?: string;
+  end?: string;
+  /** Relative window: the last N trading days (the backend resolves the dates). */
+  days?: string;
+  /**
+   * 单日快照：往前数第 N 个交易日（今天算第 1 个）。后端按交易日历解析成
+   * start = end = 那一天，anchor 仍是它的前一交易日。
+   */
+  offset?: string;
+};
+
+export async function fetchRangeSnapshot(query: RangeQuery): Promise<RangeSnapshot> {
+  const params = new URLSearchParams();
+  if (query.offset) {
+    params.set("offset", query.offset);
+  } else if (query.days) {
+    params.set("days", query.days);
+  } else {
+    params.set("start", query.start ?? "");
+    params.set("end", query.end ?? "");
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${stockdbRangeBackendUrl}/api/range?${params.toString()}`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch {
+    // Connection refused / DNS / timeout: the local DuckDb-Stock range backend is not up.
+    throw new RangeBackendUnavailableError();
+  }
+
+  if (!response.ok) {
+    if (response.status >= 500) {
+      throw new RangeBackendUnavailableError();
+    }
+    const payload = (await response.json().catch(() => null)) as { message?: string } | null;
+    throw new Error(payload?.message ?? `Range backend rejected the request (${response.status})`);
+  }
+
+  return (await response.json()) as RangeSnapshot;
+}
+
+/** 裸代码（600000）-> 一级板块名；查不到返回 undefined，由调用方决定兜底。 */
+export function lookupStockBoardNames(codes: string[]): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const code of codes) {
+    if (names.has(code)) {
+      continue;
+    }
+    const matches = baselineStocksBySymbol.get(code) ?? [];
+    const hit = matches.find((stock) => stock.boardName);
+    if (hit) {
+      names.set(code, hit.boardName);
+    }
+  }
+  return names;
+}
+
+/**
+ * c zdfb / c zttj 共用的统计日查询参数。
+ * date 是显式日期，offset 是从最近交易日往前数的第 N 个交易日（1 即最近交易日），二选一。
+ */
+export type ChartBackendQuery = {
+  date?: string | null;
+  offset?: number | null;
+};
+
+function chartQueryParams(query: ChartBackendQuery) {
+  const params = new URLSearchParams();
+  if (query.offset) {
+    params.set("offset", String(query.offset));
+  } else if (query.date) {
+    params.set("date", query.date.replaceAll("-", ""));
+  }
+  return params;
+}
+
+/** 涨跌分布：单日全市场统计，用于 markdown 报告的 c zdfb 图表。 */
+export async function fetchZdfbReport(query: ChartBackendQuery = {}): Promise<ZdfbReport> {
+  const params = chartQueryParams(query);
+
+  let response: Response;
+  try {
+    response = await fetch(`${stockdbRangeBackendUrl}/api/zdfb?${params.toString()}`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch {
+    throw new RangeBackendUnavailableError();
+  }
+
+  if (!response.ok) {
+    if (response.status >= 500) {
+      throw new RangeBackendUnavailableError();
+    }
+    const payload = (await response.json().catch(() => null)) as { message?: string } | null;
+    throw new Error(payload?.message ?? `Zdfb backend rejected the request (${response.status})`);
+  }
+
+  // The backend returns numeric dates plus success:true; pick only the report
+  // fields so the client type stays a pure ZdfbReport.
+  const payload = (await response.json()) as ZdfbReport & {
+    date: number | string;
+    anchorDate: number | string;
+  };
+  return {
+    date: formatStockdbDate(Number(payload.date)),
+    anchorDate: formatStockdbDate(Number(payload.anchorDate)),
+    title: payload.title,
+    counts: payload.counts,
+    buckets: payload.buckets ?? [],
+    ratio: payload.ratio,
+    updatedAt: payload.updatedAt,
+  };
+}
+
+/** 涨停统计：连板 / 流通市值 / 近 365 日回撤，用于 markdown 报告的 c zttj 图表。 */
+export async function fetchZttjReport(query: ChartBackendQuery = {}): Promise<ZttjReport> {
+  const params = chartQueryParams(query);
+
+  let response: Response;
+  try {
+    response = await fetch(`${stockdbRangeBackendUrl}/api/zttj?${params.toString()}`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch {
+    throw new RangeBackendUnavailableError();
+  }
+
+  if (!response.ok) {
+    if (response.status >= 500) {
+      throw new RangeBackendUnavailableError();
+    }
+    const payload = (await response.json().catch(() => null)) as { message?: string } | null;
+    throw new Error(payload?.message ?? `Zttj backend rejected the request (${response.status})`);
+  }
+
+  // 后端把日期传成 20261106 这样的整数，转成 ISO 后再交给组件；
+  // 板块名不在 DuckDb-Stock 的日线里，用内置快照按代码补（查不到留空串，前端显示「未分类」）。
+  const payload = (await response.json()) as Omit<
+    ZttjReport,
+    "date" | "anchorDate" | "stocks" | "drawdown"
+  > & {
+    date: number | string;
+    anchorDate: number | string;
+    stocks: Array<Omit<ZttjStock, "boardName">>;
+    drawdown: Omit<ZttjReport["drawdown"], "windowStart" | "windowEnd"> & {
+      windowStart: number | string;
+      windowEnd: number | string;
+    };
+  };
+
+  const boardNames = lookupStockBoardNames(payload.stocks.map((stock) => stock.code));
+  return {
+    ...payload,
+    date: formatStockdbDate(Number(payload.date)),
+    anchorDate: formatStockdbDate(Number(payload.anchorDate)),
+    stocks: payload.stocks.map((stock) => ({
+      ...stock,
+      boardName: boardNames.get(stock.code) ?? "",
+    })),
+    drawdown: {
+      ...payload.drawdown,
+      windowStart: formatStockdbDate(Number(payload.drawdown.windowStart)),
+      windowEnd: formatStockdbDate(Number(payload.drawdown.windowEnd)),
+    },
+  };
+}
+
+function buildRangeNodes(stocks: StockSnapshot[], rangeByCode: Map<string, RangeSnapshotStock>) {
+  const boardMap = new Map<string, HeatmapStockNode[]>();
+
+  for (const stock of stocks) {
+    const hit = rangeByCode.get(toBareCode(stock.code));
+    const node: HeatmapStockNode = {
+      code: stock.code,
+      name: hit?.name || stock.name,
+      boardName: stock.boardName,
+      subBoardName: stock.subBoardName,
+      value: hit && hit.floatMv > 0 ? hit.floatMv : getStockValue(stock),
+      exchange: stock.exchange,
+      price: hit ? hit.close : stock.price,
+      // Missing range data must stay null: falling back to today's change would
+      // silently paint a different metric than the one the user selected.
+      changePct: hit ? hit.changePct : null,
+      turnoverAmount: hit ? hit.amount : 0,
+    };
+    const current = boardMap.get(stock.boardName) ?? [];
+    current.push(node);
+    boardMap.set(stock.boardName, current);
+  }
+
+  return Array.from(boardMap.entries())
+    .map(([name, children]) => {
+      children.sort((left, right) => right.value - left.value);
+      const total = children.reduce((sum, stock) => sum + stock.value, 0);
+      return {
+        code: toBoardCode(name),
+        name,
+        value: total,
+        stockCount: children.length,
+        children,
+      };
+    })
+    .sort((left, right) => right.value - left.value);
+}
+
+function summarizeRangeNodes(nodes: HeatmapBoardNode[]) {
+  let advanceCount = 0;
+  let flatCount = 0;
+  let declineCount = 0;
+  let turnoverAmount = 0;
+  let weightedSum = 0;
+  let weightedValue = 0;
+
+  for (const board of nodes) {
+    for (const stock of board.children) {
+      const changePct = stock.changePct;
+      if (changePct !== null) {
+        if (changePct > flatThreshold) {
+          advanceCount += 1;
+        } else if (changePct < -flatThreshold) {
+          declineCount += 1;
+        } else {
+          flatCount += 1;
+        }
+        weightedSum += changePct * stock.value;
+        weightedValue += stock.value;
+      }
+      turnoverAmount += stock.turnoverAmount;
+    }
+  }
+
+  return {
+    advanceCount,
+    flatCount,
+    declineCount,
+    turnoverAmount,
+    turnoverPreviousAmount: 0,
+    turnoverDelta: 0,
+    indexChangePct: weightedValue > 0 ? weightedSum / weightedValue : null,
+  };
+}
+
+export async function getRangeHeatmapData(
+  universe: HeatmapUniverse,
+  query: RangeQuery,
+  codes?: string[]
+): Promise<RangeHeatmapResponse> {
+  const snapshot = await fetchRangeSnapshot(query);
+  const rangeByCode = new Map(snapshot.stocks.map((stock) => [stock.code, stock]));
+  const range: RangeInfo = {
+    start: formatStockdbDate(snapshot.start),
+    end: formatStockdbDate(snapshot.end),
+    anchorDate: formatStockdbDate(snapshot.anchorDate),
+    endDate: formatStockdbDate(snapshot.endDate),
+    missingAnchor: snapshot.missingAnchor,
+  };
+
+  const marketStocks =
+    universe === watchlistUniverseKey
+      ? resolveStocksByCodes(codes ?? [])
+      : await filterStocks(baselineStocks, universe);
+
+  const nodes = buildRangeNodes(marketStocks, rangeByCode);
+  const summary = summarizeRangeNodes(nodes);
+  const quotes: Record<string, QuoteValue> = {};
+
+  for (const board of nodes) {
+    for (const stock of board.children) {
+      if (stock.changePct === null) {
+        continue;
+      }
+      quotes[stock.code] = {
+        price: stock.price,
+        changePct: stock.changePct,
+        turnoverAmount: stock.turnoverAmount,
+      };
+    }
+  }
+
+  const markets: MarketOverviewItem[] = await Promise.all(
+    marketKeys.map(async (market) => {
+      const stocks = await filterStocks(baselineStocks, market);
+      let weightedSum = 0;
+      let weightedValue = 0;
+      for (const stock of stocks) {
+        const hit = rangeByCode.get(toBareCode(stock.code));
+        if (!hit) {
+          continue;
+        }
+        const value = hit.floatMv > 0 ? hit.floatMv : getStockValue(stock);
+        weightedSum += hit.changePct * value;
+        weightedValue += value;
+      }
+      return {
+        market,
+        changePct: weightedValue > 0 ? weightedSum / weightedValue : 0,
+        stockCount: stocks.length,
+        updatedAt: snapshot.updatedAt,
+      };
+    })
+  );
+
+  return {
+    market: universe,
+    range,
+    treemap: {
+      market: universe === watchlistUniverseKey ? "all" : universe,
+      period: "day",
+      updatedAt: snapshot.updatedAt,
+      stockCount: marketStocks.length,
+      boardCount: nodes.length,
+      summary,
+      nodes,
+      source: "direct",
+      range,
+    },
+    quotes,
+    markets,
   };
 }

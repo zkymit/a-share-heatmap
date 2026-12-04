@@ -8,8 +8,8 @@ import { type HeatmapMessages, type Locale } from "@/lib/i18n";
 import { type HeatmapPeriodKey } from "@/lib/market-heatmap";
 import { allTrendsValue, changeRangeSpanPresets, emptyChangeRangeFilter, fallingOnlyValue, periodOptions, risingOnlyValue } from "./constants";
 import { getCompactPeriodLabel, getPeriodLabel } from "./format";
-import { changeRangeFiltersEqual, isChangeRangeActive } from "./filters";
-import { type ChangeRangeFilter, type HeatmapSizeMode } from "./types";
+import { changeRangeFiltersEqual, isChangeRangeActive, isDateRangeActive } from "./filters";
+import { type ChangeRangeFilter, type DateRangeFilter, type HeatmapSizeMode } from "./types";
 import { ChangeRangeSlider } from "./change-range-slider";
 
 export function filterChipClass(active: boolean) {
@@ -179,6 +179,7 @@ export function FilterPanel({
   changeRangeFilter,
   changeRangeMinInput,
   changeRangeMaxInput,
+  dateRange,
   sizeMode,
   thumbnailMode,
   period,
@@ -208,6 +209,7 @@ export function FilterPanel({
   changeRangeFilter: ChangeRangeFilter;
   changeRangeMinInput: string;
   changeRangeMaxInput: string;
+  dateRange: DateRangeFilter;
   sizeMode: HeatmapSizeMode;
   thumbnailMode: boolean;
   period: HeatmapPeriodKey;
@@ -380,12 +382,17 @@ export function FilterPanel({
             <div className="mb-1.5 flex items-center justify-between gap-2">
               <h3 className="text-[11px] font-semibold text-muted-foreground">{messages.metricLabel}</h3>
               <span className="text-[11px] font-medium tabular-nums text-muted-foreground">
-                {getPeriodLabel(messages, period)}
+                {isDateRangeActive(dateRange)
+                  ? `${dateRange.start} ~ ${dateRange.end}`
+                  : getPeriodLabel(messages, period)}
               </span>
             </div>
             <div className="grid grid-cols-4 gap-1">
               {periodOptions.map((option) => {
-                const isActive = period === option;
+                // Custom date range overrides the period chips: keep the pressed state
+                // and the highlight mutually exclusive so only one thing looks selected.
+                const isRangeMode = isDateRangeActive(dateRange);
+                const isActive = !isRangeMode && period === option;
                 return (
                   <button
                     key={option}

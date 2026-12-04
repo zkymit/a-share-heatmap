@@ -1,0 +1,29 @@
+{
+  // 用仓库自带的 TypeScript，保证和 tsc / Next 类型检查版本一致
+  "typescript.tsdk": "node_modules/typescript/lib",
+  "typescript.enablePromptUseWorkspaceTsdk": true,
+
+  // ESLint 9 走 flat config（eslint.config.mjs）
+  "eslint.useFlatConfig": true,
+  "editor.codeActionsOnSave": {
+    "source.fixAll.eslint": "explicit"
+  },
+
+  // 生成物与本地缓存不显示在资源管理器
+  "files.exclude": {
+    "**/.next": true,
+    "**/tsconfig.tsbuildinfo": true
+  },
+  // 全局搜索时跳过体积大、非源码的目录与文件
+  "search.exclude": {
+    "**/node_modules": true,
+    "**/.next": true,
+    "**/.corepack": true,
+    "**/.tmp": true,
+    "**/.preview": true,
+    "**/pnpm-lock.yaml": true
+  },
+
+  // 集成终端默认落在仓库根目录
+  "terminal.integrated.cwd": "${workspaceFolder}"
+}

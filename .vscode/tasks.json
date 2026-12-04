@@ -1,0 +1,99 @@
+{
+  // 常用脚本的快捷入口：Ctrl+Shift+B 跑默认的 build，其余在
+  // “终端 → 运行任务”（Ctrl+Shift+P → Tasks: Run Task）里选。
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "dev（npm run dev）",
+      "type": "npm",
+      "script": "dev",
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "dedicated" }
+    },
+    {
+      "label": "build（生产构建）",
+      "type": "npm",
+      "script": "build",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "start（跑生产构建产物）",
+      "type": "npm",
+      "script": "start",
+      "problemMatcher": []
+    },
+    {
+      "label": "lint（eslint .）",
+      "type": "npm",
+      "script": "lint",
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true }
+    },
+    {
+      "label": "typecheck（tsc --noEmit）",
+      "type": "npm",
+      "script": "typecheck",
+      "problemMatcher": ["$tsc"],
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true }
+    },
+    {
+      "label": "test（vitest run）",
+      "type": "npm",
+      "script": "test",
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true }
+    },
+    {
+      "label": "range:server（日期区间后端）",
+      "detail": "StockDB 区间后端：.venv/Scripts/python.exe backend/range_server.py（127.0.0.1:7901）",
+      "type": "npm",
+      "script": "range:server",
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "dedicated" }
+    },
+    {
+      "label": "test:watch（vitest watch）",
+      "type": "npm",
+      "script": "test:watch",
+      "problemMatcher": []
+    },
+    {
+      "label": "check:data（只校验内置快照）",
+      "type": "npm",
+      "script": "check:data",
+      "problemMatcher": []
+    },
+    {
+      "label": "check:data（指定数据源）",
+      "type": "npm",
+      "script": "check:data",
+      "args": ["--", "--source=${input:dataSource}"],
+      "problemMatcher": []
+    },
+    {
+      "label": "refresh:data（校验通过后重写内置快照）",
+      "type": "npm",
+      "script": "refresh:data",
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "shared" }
+    },
+    {
+      "label": "sync:supporters（同步 README 赞赏名单）",
+      "type": "npm",
+      "script": "sync:supporters",
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "dataSource",
+      "type": "pickString",
+      "description": "行情数据源：eastmoney 是主源（严格校验），tencent 是备用源",
+      "options": ["eastmoney", "tencent"],
+      "default": "eastmoney"
+    }
+  ]
+}
